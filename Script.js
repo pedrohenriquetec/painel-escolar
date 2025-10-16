@@ -216,10 +216,6 @@ const AppState = {
 
 // ==================== UTILITÁRIOS ====================
 
-function removeCHFromText(text) {
-  if (!text) return text
-  return text.replace(/$$CH:\s*[\d.]+$$/gi, "").trim()
-}
 
 function fadeElement(element, fadeIn = true) {
   if (!element) return Promise.resolve()
@@ -254,38 +250,208 @@ function getCurrentTimeSlot() {
 
 // ==================== GERENCIAMENTO DE HORÁRIOS ====================
 
+function removeCHFromText(text) {
+  return text.replace(/\(CH:\s*[\d.,]+\)/gi, "").trim();
+}
+
+function cleanAmbienteText(text) {
+  // Procura índice de "LAB" e "SALA"
+  const labIndex = text.indexOf("LAB");
+  const salaIndex = text.indexOf("SALA");
+
+  let startIndex = -1;
+
+  if (labIndex !== -1 && salaIndex !== -1) {
+    // Se ambos existem, pega o menor índice (o que aparece primeiro)
+    startIndex = Math.min(labIndex, salaIndex);
+  } else if (labIndex !== -1) {
+    startIndex = labIndex;
+  } else if (salaIndex !== -1) {
+    startIndex = salaIndex;
+  }
+
+  if (startIndex !== -1) {
+    return text.slice(startIndex);
+  }
+
+  return text; // Se não encontrar nenhum, retorna texto original
+}
+
+
+
 function populateScheduleTable() {
-  const tableBody = getElement("scheduleTableBody")
-  if (!tableBody) return
+  const tableBody = getElement("scheduleTableBody");
+  if (!tableBody) return;
 
   fetch("/api/horarios")
     .then((response) => {
-      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
-      return response.json()
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+      return response.json();
     })
     .then((data) => {
-      // ... montar a tabela normalmente como está hoje
+      const now = new Date();
+      const todayStr = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+      const currentShift = getCurrentShift();
 
-      // Após montar a tabela, restaure do localStorage
-      const savedData = localStorage.getItem("editableSchedule")
-      if (savedData) tableBody.innerHTML = savedData
+      console.log("📅 Data de hoje (todayStr):", todayStr);
+      console.log("🕒 Turno atual:", currentShift.name);
+      console.log("⏲️ Intervalo do turno:", currentShift.interval);
 
-      // Adicione os listeners de input novamente
+      if (!currentShift.interval) {
+        tableBody.innerHTML = "<tr><td colspan='6'>Não há aulas neste período.</td></tr>";
+        return;
+      }
+
+      function timeStrToMinutes(timeStr) {
+        const [h, m] = timeStr.split(":").map(Number);
+        return h * 60 + m;
+      }
+
+      const interval = currentShift.interval;
+
+      const filteredData = data.filter((item) => {
+        console.log("🔍 Verificando item:", item);
+
+        if (item.Data !== todayStr) {
+          console.log("⛔ Rejeitado por data diferente:", item.Data);
+          return false;
+        }
+
+        const inicioTimes = item.Inicio?.trim().split(/\s+/) || [];
+        const fimTimes = item.Fim?.trim().split(/\s+/) || [];
+
+        if (inicioTimes.length === 0 || fimTimes.length === 0) {
+          console.log("⛔ Rejeitado por ausência de horário início/fim:", item);
+          return false;
+        }
+
+        const inicioMin = timeStrToMinutes(inicioTimes[0]);
+        const fimMin = timeStrToMinutes(fimTimes[fimTimes.length - 1]);
+
+        const isInTurn = inicioMin < interval.end && fimMin > interval.start;
+
+        console.log(`⏱️ Início: ${inicioTimes[0]} (${inicioMin} min), Fim: ${fimTimes[fimTimes.length - 1]} (${fimMin} min)`);
+        console.log("✅ Está dentro do turno?", isInTurn);
+
+        return isInTurn;
+      });
+
+      console.log("📊 Total de itens após filtro:", filteredData.length);
+
+      if (filteredData.length === 0) {
+        tableBody.innerHTML = "<tr><td colspan='6'>Nenhum horário encontrado para o turno atual.</td></tr>";
+        return;
+      }
+
+      let rowsHTML = "";
+      filteredData.forEach((item) => {
+        const inicioTimes = item.Inicio.trim().split(/\s+/);
+        const fimTimes = item.Fim.trim().split(/\s+/);
+
+        const inicio = inicioTimes[0] || "";
+        const fim = fimTimes[fimTimes.length - 1] || "";
+
+        rowsHTML += `
+    <tr>
+      <td contenteditable="true">${inicio}</td>
+      <td contenteditable="true">${fim}</td>
+      <td contenteditable="true">${item["Turma / Tipo Reserva"]}</td>
+      <td contenteditable="true">${item["Instrutor/Ambiente Reserva"]}</td>
+      <td contenteditable="true">${removeCHFromText(item["Unidade Curricular / Solicitante"])}</td>
+      <td contenteditable="true">${cleanAmbienteText(item["Ambiente Educacional / Justificativa"])}</td>
+    </tr>
+  `;
+      });
+
+
+      const savedData = localStorage.getItem("editableSchedule");
+      if (savedData) {
+        console.log("💾 Usando dados salvos do localStorage");
+        tableBody.innerHTML = savedData;
+      } else {
+        tableBody.innerHTML = rowsHTML;
+      }
+
       tableBody.querySelectorAll("td[contenteditable]").forEach((td) => {
         td.addEventListener("input", () => {
-          localStorage.setItem("editableSchedule", tableBody.innerHTML)
-        })
-      })
+          localStorage.setItem("editableSchedule", tableBody.innerHTML);
+        });
+      });
 
-      startAutoScroll()
+      startAutoScroll();
       setTimeout(() => {
-        startVoiceReading()
-      }, 1000)
+        startVoiceReading();
+      }, 1000);
     })
     .catch((err) => {
-      console.error("[v0] Erro ao carregar horários:", err)
-    })
+      console.error("[v0] Erro ao carregar horários:", err);
+    });
 }
+
+
+// ==================== TURNOS ====================
+
+function getCurrentShift() {
+  const now = new Date();
+  const totalMinutes = now.getHours() * 60 + now.getMinutes();
+
+  // Define intervalos em minutos e dados associados
+  const shifts = [
+    {
+      key: "MATUTINO",
+      interval: { start: 450, end: 690 }, // 07:30 - 11:30
+      icon: "☀️",
+      description: "Bom dia! Período de aulas matutinas.",
+      time: "07:30 - 11:30",
+    },
+    {
+      key: "VESPERTINO",
+      interval: { start: 810, end: 1050 }, // 13:30 - 17:30
+      icon: "🌤️",
+      description: "Boa tarde! Período de aulas vespertinas.",
+      time: "13:30 - 17:30",
+    },
+    {
+      key: "NOTURNO",
+      interval: { start: 1110, end: 1350 }, // 18:30 - 22:30
+      icon: "🌙",
+      description: "Boa noite! Período de aulas noturnas.",
+      time: "18:30 - 22:30",
+    },
+  ];
+
+  for (const shift of shifts) {
+    if (totalMinutes >= shift.interval.start && totalMinutes <= shift.interval.end) {
+      return {
+        name: shift.key,
+        ...shift,
+      };
+    }
+  }
+
+  return {
+    name: "INTERVALO",
+    time: "-",
+    icon: "⏸️",
+    description: "Período sem aulas.",
+    interval: null,
+  };
+}
+
+function updateShiftDisplay() {
+  const shift = getCurrentShift();
+  const shiftNameEl = getElement("shiftName");
+  const shiftTimeEl = getElement("shiftTime");
+  const shiftIconEl = document.querySelector(".shift-icon");
+  const shiftDescEl = getElement("shiftDescription");
+
+  if (shiftNameEl) shiftNameEl.textContent = shift.name;
+  if (shiftTimeEl) shiftTimeEl.textContent = shift.time;
+  if (shiftIconEl) shiftIconEl.textContent = shift.icon;
+  if (shiftDescEl) shiftDescEl.textContent = shift.description;
+}
+
+
 
 // ==================== RELÓGIO ====================
 
@@ -303,48 +469,7 @@ function updateClock() {
   if (dateElement) dateElement.textContent = dateString
 }
 
-// ==================== TURNOS ====================
 
-function getCurrentShift() {
-  const now = new Date()
-  const totalMinutes = now.getHours() * 60 + now.getMinutes()
-
-  if (totalMinutes >= 450 && totalMinutes <= 690)
-    return {
-      name: "MATUTINO",
-      time: "07:30 - 11:30",
-      icon: "☀️",
-      description: "Bom dia! Período de aulas matutinas.",
-    }
-  if (totalMinutes >= 810 && totalMinutes <= 1050)
-    return {
-      name: "VESPERTINO",
-      time: "13:30 - 17:30",
-      icon: "🌤️",
-      description: "Boa tarde! Período de aulas vespertinas.",
-    }
-  if (totalMinutes >= 1110 && totalMinutes <= 1350)
-    return {
-      name: "NOTURNO",
-      time: "18:30 - 22:30",
-      icon: "🌙",
-      description: "Boa noite! Período de aulas noturnas.",
-    }
-  return { name: "INTERVALO", time: "-", icon: "⏸️", description: "Período sem aulas." }
-}
-
-function updateShiftDisplay() {
-  const shift = getCurrentShift()
-  const shiftNameEl = getElement("shiftName")
-  const shiftTimeEl = getElement("shiftTime")
-  const shiftIconEl = document.querySelector(".shift-icon")
-  const shiftDescEl = getElement("shiftDescription")
-
-  if (shiftNameEl) shiftNameEl.textContent = shift.name
-  if (shiftTimeEl) shiftTimeEl.textContent = shift.time
-  if (shiftIconEl) shiftIconEl.textContent = shift.icon
-  if (shiftDescEl) shiftDescEl.textContent = shift.description
-}
 
 // ==================== SCROLL AUTOMÁTICO ====================
 
@@ -457,7 +582,13 @@ function extractScheduleData() {
     if (cells.length >= 6) {
       const turma = cells[2].textContent.trim()
       const instrutor = cells[3].textContent.trim()
-      const ambiente = cells[5].textContent.trim()
+      let ambiente = cells[5].textContent.trim()
+
+      // Remove tudo antes do "LAB" (incluindo), e deixa só o que vem a partir de "LAB"
+      const labIndex = ambiente.toUpperCase().indexOf("LAB")
+      if (labIndex !== -1) {
+        ambiente = ambiente.substring(labIndex)
+      }
 
       if (turma && instrutor && ambiente) {
         scheduleData.push({
@@ -471,6 +602,9 @@ function extractScheduleData() {
 
   return scheduleData
 }
+
+
+
 
 function createVoiceText() {
   const scheduleData = extractScheduleData()
